@@ -76,13 +76,13 @@ src/
 ├── app.js               # Configuración de Express, cookie-parser, Passport y montaje de rutas (sin listen)
 ├── server.js            # Punto de entrada operacional: conexión a MongoDB y listen del servidor
 ├── config/              # Variables de entorno, conexión a MongoDB y estrategias de Passport (passport.config.js)
-├── routes/              # Definición de endpoints HTTP y delegación en estrategias de Passport
-├── controllers/         # Recepción de peticiones (req), generación de JWT, cookies y envío de respuestas
-├── services/            # Capa reservada para lógica de negocio de próximos módulos (eventos, tickets)
+├── routes/              # Definición de endpoints HTTP (health, sessions, events, users) y middlewares
+├── controllers/         # Recepción de peticiones (req), manejo de cookies/JWT y envío de respuestas
+├── services/            # Lógica de negocio de eventos (incluyendo propiedad) y administración de usuarios
 ├── repositories/        # Abstracción de acceso a datos independiente del motor de base de datos
 ├── dao/                 # Data Access Object: operaciones directas de persistencia con Mongoose
 ├── models/              # Esquemas y modelos de datos (User, Event)
-├── middlewares/         # Middleware puente passportCall (Passport) y futura autorización por rol
+├── middlewares/         # auth.middleware.js (passportCall -> 401) y authorize.middleware.js (authorizeRoles -> 403)
 └── utils/               # Funciones utilitarias transversales (hash.js con bcrypt, jwt.js con jsonwebtoken)
 ```
 
@@ -105,16 +105,40 @@ La estructura de `src/config/passport.config.js` queda preparada para incorporar
 
 ---
 
+## 🛡️ Roles, Autorización y Matriz de Permisos
+
+El modelo `User` soporta los roles **`user`** (asignado por defecto), **`organizer`** y **`admin`**. Por seguridad, el registro público (`POST /api/sessions/register`) ignora cualquier campo `role` enviado en el body y crea siempre cuentas con rol `user`.
+
+### Diferencia entre `401` y `403`
+* **`401 Unauthorized` (`auth.middleware.js` / `passportCall('current')`):** El usuario **no está autenticado** (falta la cookie `currentUser`, el token venció o fue alterado). Respuesta: `{ "status": "error", "message": "No autenticado" }`.
+* **`403 Forbidden` (`authorize.middleware.js` / `authorizeRoles(...)` y control de propiedad):** El usuario **sí está autenticado**, pero su rol no tiene permiso para esa ruta o intenta modificar/cancelar un evento ajeno. Respuesta: `{ "status": "error", "message": "No tenés permisos para realizar esta acción" }` (o `"No tenés permisos para modificar este evento"`).
+
+### Matriz de permisos
+
+| Acción | `user` | `organizer` | `admin` |
+| :--- | :---: | :---: | :---: |
+| Consultar eventos publicados (`GET /api/events`) | ✅ | ✅ | ✅ |
+| Crear eventos (`POST /api/events`) | ❌ | ✅ | ✅ |
+| Modificar/cancelar eventos propios (`PUT` / `PATCH /api/events/:eid/cancel`) | ❌ | ✅ | ✅ |
+| Modificar/cancelar cualquier evento | ❌ | ❌ | ✅ |
+| Ver todos los usuarios (`GET /api/users`) | ❌ | ❌ | ✅ |
+
+---
+
 ## 📋 Resumen de Rutas
 
-| Método | Ruta | Descripción | Requiere Auth |
+| Método | Ruta | Descripción | Auth / Roles |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | Verifica el estado operativo del servidor | No |
-| `GET` | `/api/events` | Lista eventos y castings disponibles | No |
-| `POST` | `/api/sessions/register` | Registra un nuevo usuario con contraseña hasheada | No |
-| `POST` | `/api/sessions/login` | Inicia sesión y guarda JWT en cookie `currentUser` (`HttpOnly`) | No |
-| `GET` | `/api/sessions/current` | Devuelve los datos mínimos del usuario autenticado (`{ id, email, role }`) | Sí (Cookie `currentUser`) |
-| `POST` | `/api/sessions/logout` | Cierra la sesión eliminando la cookie `currentUser` | No |
+| `GET` | `/api/health` | Verifica el estado operativo del servidor | Pública |
+| `GET` | `/api/events` | Lista eventos y castings publicados | Pública (`user`, `organizer`, `admin`) |
+| `POST` | `/api/events` | Crea un evento asignando al usuario como `organizer` | JWT + `organizer`, `admin` |
+| `PUT` | `/api/events/:eid` | Modifica un evento (propio para `organizer`, cualquiera para `admin`) | JWT + `organizer` (dueño), `admin` |
+| `PATCH` | `/api/events/:eid/cancel` | Cancela un evento (`status: 'cancelled'`) | JWT + `organizer` (dueño), `admin` |
+| `POST` | `/api/sessions/register` | Registra un nuevo usuario (siempre rol `user`) | Pública |
+| `POST` | `/api/sessions/login` | Inicia sesión y guarda JWT en cookie `currentUser` (`HttpOnly`) | Pública |
+| `GET` | `/api/sessions/current` | Devuelve `{ id, email, role }` del usuario autenticado | JWT (cualquier rol autenticado) |
+| `POST` | `/api/sessions/logout` | Cierra la sesión eliminando la cookie `currentUser` | Pública |
+| `GET` | `/api/users` | Lista todos los usuarios registrados (sin `password`) | JWT + `admin` únicamente |
 
 ---
 
@@ -138,13 +162,64 @@ Verifica que el servidor esté activo.
 ### 2. Eventos (Castings y Convocatorias)
 
 #### `GET /api/events`
-Lista de eventos y castings disponibles.
+Lista los eventos y castings publicados (`status: "published"`).
 
 * **Respuesta exitosa (`200 OK`):**
 ```json
 {
   "status": "success",
   "payload": []
+}
+```
+
+#### `POST /api/events`
+Crea un evento nuevo. Protegida por `passportCall('current')` + `authorizeRoles('organizer', 'admin')`. Asigna automáticamente `organizer` con el `id` del usuario autenticado.
+
+* **Request (JSON):**
+```json
+{
+  "title": "Casting Obra Córdoba 2026",
+  "description": "Audición abierta para actores y actrices",
+  "category": "Teatro",
+  "date": "2026-12-20T19:00:00.000Z",
+  "location": "Teatro Real, Córdoba Capital",
+  "capacity": 30,
+  "price": 0,
+  "status": "published"
+}
+```
+
+* **Respuesta exitosa (`201 Created`):**
+```json
+{
+  "status": "success",
+  "payload": {
+    "id": "6b1b5762409cd6d946555c70",
+    "title": "Casting Obra Córdoba 2026",
+    "description": "Audición abierta para actores y actrices",
+    "category": "Teatro",
+    "date": "2026-12-20T19:00:00.000Z",
+    "location": "Teatro Real, Córdoba Capital",
+    "capacity": 30,
+    "price": 0,
+    "status": "published",
+    "organizer": "6b1b551b086202c5bbb3d789"
+  }
+}
+```
+
+* **Errores posibles:**
+  * `401 Unauthorized` (sin cookie o token inválido): `{ "status": "error", "message": "No autenticado" }`
+  * `403 Forbidden` (rol `user`): `{ "status": "error", "message": "No tenés permisos para realizar esta acción" }`
+
+#### `PUT /api/events/:eid` y `PATCH /api/events/:eid/cancel`
+Modifica datos o cancela (`status: "cancelled"`) un evento existente. Protegidas para roles `organizer` y `admin`, validando **propiedad del recurso**: un `organizer` solo puede modificar/cancelar sus propios eventos, mientras que `admin` puede hacerlo sobre cualquiera.
+
+* **Error de propiedad (`403 Forbidden` — `organizer` sobre evento ajeno):**
+```json
+{
+  "status": "error",
+  "message": "No tenés permisos para modificar este evento"
 }
 ```
 
@@ -276,6 +351,33 @@ Cierra la sesión actual eliminando la cookie `currentUser`.
 
 ---
 
+### 4. Usuarios (Administración)
+
+#### `GET /api/users`
+Devuelve la lista completa de usuarios registrados sin exponer el campo `password`. Protegida con `passportCall('current')` + `authorizeRoles('admin')`.
+
+* **Respuesta exitosa (`200 OK` — rol `admin`):**
+```json
+{
+  "status": "success",
+  "payload": [
+    {
+      "id": "6ae38ab40124d87089a05e00",
+      "first_name": "Ana",
+      "last_name": "Pérez",
+      "email": "ana@mail.com",
+      "role": "user"
+    }
+  ]
+}
+```
+
+* **Errores posibles:**
+  * `401 Unauthorized` (sin sesión): `{ "status": "error", "message": "No autenticado" }`
+  * `403 Forbidden` (roles `user` u `organizer`): `{ "status": "error", "message": "No tenés permisos para realizar esta acción" }`
+
+---
+
 ## 📸 Evidencia de Pruebas
 
 ### 1. Registro exitoso en Postman (Status 201 Created)
@@ -292,3 +394,15 @@ Cierra la sesión actual eliminando la cookie `currentUser`.
 
 ### 5. Ruta protegida /current sin cookie luego de logout (Status 401 Unauthorized)
 ![Current 401 Postman](./docs/postman-current401.png)
+
+### 6. Creación de evento bloqueada para rol `user` (Status 403 Forbidden)
+![Events User 403](./docs/postman-events-user403.png)
+
+### 7. Creación de evento permitida para rol `organizer` (Status 201 Created)
+![Events Organizer 201](./docs/postman-events-organizer201.png)
+
+### 8. Ruta administrativa `/api/users` bloqueada para rol `organizer` (Status 403 Forbidden)
+![Users Organizer 403](./docs/postman-users-organizer403.png)
+
+### 9. Ruta administrativa `/api/users` permitida para rol `admin` (Status 200 OK)
+![Users Admin 200](./docs/postman-users-admin200.png)
