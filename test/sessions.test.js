@@ -375,3 +375,62 @@ test('Flujo completo: login -> GET /current (200 sin password) -> POST /logout (
     server.close();
   }
 });
+
+test('POST /api/sessions/logout debe responder 200 y limpiar la cookie currentUser', async () => {
+  const server = app.listen(0);
+  const port = server.address().port;
+
+  try {
+    const response = await fetch(`http://localhost:${port}/api/sessions/logout`, {
+      method: 'POST',
+      headers: { Cookie: 'currentUser=cualquier.token.jwt' }
+    });
+
+    assert.strictEqual(response.status, 200);
+
+    const body = await response.json();
+    assert.strictEqual(body.status, 'success');
+    assert.strictEqual(body.message, 'Sesión cerrada');
+
+    const setCookie = response.headers.get('set-cookie');
+    assert.ok(setCookie.includes('currentUser=;'), 'Debe vaciar el valor de la cookie');
+    assert.ok(setCookie.includes('Expires=Thu, 01 Jan 1970'), 'Debe expirar la cookie');
+  } finally {
+    server.close();
+  }
+});
+
+test('GET /api/sessions/current no debe exponer password en el payload aunque el token contenga otros campos', async () => {
+  const tokenConCampoExtra = jwt.sign(
+    {
+      id: '64a1b2c3d4e5f60000000001',
+      email: 'ana@mail.com',
+      role: 'user',
+      password: 'hash_que_no_debe_salir'
+    },
+    config.jwtSecret,
+    { expiresIn: '1h' }
+  );
+
+  const server = app.listen(0);
+  const port = server.address().port;
+
+  try {
+    const response = await fetch(`http://localhost:${port}/api/sessions/current`, {
+      headers: { Cookie: `currentUser=${tokenConCampoExtra}` }
+    });
+
+    assert.strictEqual(response.status, 200);
+
+    const body = await response.json();
+    assert.strictEqual(body.status, 'success');
+    assert.strictEqual(body.payload.password, undefined);
+    assert.deepStrictEqual(body.payload, {
+      id: '64a1b2c3d4e5f60000000001',
+      email: 'ana@mail.com',
+      role: 'user'
+    });
+  } finally {
+    server.close();
+  }
+});
