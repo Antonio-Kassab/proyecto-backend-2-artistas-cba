@@ -48,20 +48,22 @@ API REST modular y escalable para la gestión de eventos, audiciones y castings 
    npm install
    ```
 
-3. **Ejecución en modo desarrollo (recarga automática con Node):**
-   ```bash
-   npm run dev
-   ```
-
-4. **Ejecución en producción:**
-   ```bash
-   npm start
-   ```
-
-5. **Ejecutar tests automatizados:**
-   ```bash
-   npm test
-   ```
+3. **Ejecución por entornos (`development`, `production`, `test`):**
+   * **Desarrollo (`NODE_ENV=development`):**
+     ```bash
+     npm run dev
+     ```
+     Lee las variables desde `.env`. La cookie `currentUser` usa `httpOnly: true`, `sameSite: 'lax'` y `secure: false` para poder probar normalmente sobre `http://localhost:8080` (Postman o navegador local).
+   * **Producción (`NODE_ENV=production`):**
+     ```bash
+     NODE_ENV=production npm start
+     ```
+     *(En PowerShell de Windows: `$env:NODE_ENV="production"; npm start`, o definiendo `NODE_ENV=production` en el panel del hosting/`.env` del servidor)*. Al detectar `NODE_ENV === 'production'`, la cookie `currentUser` activa automáticamente `secure: true` para viajar únicamente por HTTPS.
+   * **Tests automatizados (`test`):**
+     ```bash
+     npm test
+     ```
+     Ejecuta `node --import ./test/env.setup.js --test`. Precarga variables de prueba no sensibles (`JWT_SECRET`, `NODE_ENV=test`) para que toda la suite sea autocontenida y corra sin depender de un archivo `.env` ni conexión a MongoDB Atlas.
 
 ---
 
